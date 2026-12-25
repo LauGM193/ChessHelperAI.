@@ -1,0 +1,386 @@
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#15191f">
+<title>Chess Helper AI</title>
+
+<style>
+* { box-sizing:border-box; }
+body {
+  margin:0; padding:20px;
+  background:#11151b; color:#f2f5f8;
+  font-family:-apple-system,BlinkMacSystemFont,sans-serif;
+}
+.app { max-width:650px; margin:auto; }
+header { display:flex; justify-content:space-between;
+  align-items:center; margin-bottom:24px; }
+h1 { font-size:25px; margin:0; }
+.sub { color:#8996a5; font-size:12px; margin-top:5px; }
+.card {
+  background:#1c242e; border:1px solid #303b48;
+  border-radius:16px; padding:17px; margin-bottom:14px;
+}
+h2 { font-size:17px; margin:0 0 14px; }
+button, select, input, textarea {
+  width:100%; padding:13px; border-radius:10px;
+  border:1px solid #3b4858; background:#273341;
+  color:white; font-size:15px; margin:6px 0;
+}
+button { cursor:pointer; font-weight:600; }
+.primary { background:#3678d4; border:0; }
+.green { background:#24764d; border:0; }
+.red { background:#883e43; border:0; }
+button:disabled { opacity:.45; }
+textarea { min-height:105px; resize:vertical; }
+label { display:block; color:#aeb9c6; font-size:13px; margin-top:14px; }
+input[type=range] { padding:0; accent-color:#62a4ff; }
+.value { float:right; color:white; font-weight:700; }
+.row { display:flex; gap:9px; }
+.row button { flex:1; }
+.status { color:#aeb9c6; font-size:13px; }
+.dot { display:inline-block; width:9px; height:9px;
+  background:#d59a43; border-radius:50%; margin-right:7px; }
+.dot.on { background:#54d58b; }
+.result { background:#121922; padding:12px;
+  border-radius:10px; margin-top:10px; }
+.move { font-size:18px; font-weight:700; }
+.muted { color:#9aa8b7; font-size:13px; }
+.hidden { display:none; }
+.variant { padding:10px 0; border-bottom:1px solid #303b48; }
+img.preview { width:100%; border-radius:12px; margin-top:10px; }
+footer { color:#788697; font-size:11px; text-align:center; padding:20px; }
+</style>
+</head>
+
+<body>
+<div class="app">
+
+<header>
+  <div>
+    <h1>♟ Chess Helper AI</h1>
+    <div class="sub">STOCKFISH 19 · WEBASSEMBLY</div>
+  </div>
+  <div id="status" class="status">
+    <span class="dot"></span> Lade Engine
+  </div>
+</header>
+
+<section class="card">
+  <h2>Engine-Steuerung</h2>
+  <div class="row">
+    <button class="green" id="toggle">ASSISTENT AN</button>
+    <button id="stop" class="red">STOP</button>
+  </div>
+  <p class="muted" id="engineStatus">Engine wird geladen ...</p>
+</section>
+
+<section class="card">
+  <h2>Einstellungen</h2>
+
+  <label>
+    Engine-ELO
+    <span class="value" id="eloValue">2800</span>
+  </label>
+  <input id="elo" type="range" min="1320" max="3190"
+    step="10" value="2800">
+
+  <label>
+    Analysetiefe
+    <span class="value" id="depthValue">20</span>
+  </label>
+  <input id="depth" type="range" min="1" max="50"
+    value="20">
+
+  <label>Variantenanzahl</label>
+  <select id="multipv">
+    <option value="1">1 Variante</option>
+    <option value="3">3 Varianten</option>
+    <option value="5" selected>5 Varianten</option>
+  </select>
+
+  <button id="saveSettings" class="primary">
+    Einstellungen speichern
+  </button>
+  <p class="muted" id="saveMessage">Einstellungen werden lokal gespeichert.</p>
+</section>
+
+<section class="card">
+  <h2>FEN-Analyse</h2>
+  <textarea id="fen" placeholder="FEN hier einfügen ...">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</textarea>
+  <button id="analyze" class="primary" disabled>
+    STOCKFISH ANALYSE STARTEN
+  </button>
+</section>
+
+<section class="card">
+  <h2>Screenshot analysieren</h2>
+  <p class="muted">
+    Wähle ein Schachbild aus deiner Fotomediathek.
+    Die automatische Brett-Erkennung ist noch nicht integriert.
+    Du kannst die Stellung anschließend als FEN eingeben.
+  </p>
+  <input type="file" id="imageInput" accept="image/*">
+  <img id="preview" class="preview hidden" alt="Schach-Screenshot">
+</section>
+
+<section class="card">
+  <h2>Analyse-Ergebnis</h2>
+  <div id="results" class="muted">
+    Noch keine Analyse gestartet.
+  </div>
+</section>
+
+<footer>
+  Chess Helper AI · Stockfish WebAssembly<br>
+  Analyse auf deinem Gerät im Browser
+</footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+let engine = null;
+let ready = false;
+let enabled = true;
+let searching = false;
+let currentVariants = {};
+let currentDepth = 0;
+let bestMove = "-";
+
+function loadSettings() {
+  const s = JSON.parse(localStorage.getItem("chessSettings") || "{}");
+  $("elo").value = s.elo ?? 2800;
+  $("depth").value = s.depth ?? 20;
+  $("multipv").value = s.multipv ?? 5;
+  enabled = s.enabled ?? true;
+  updateLabels();
+  updateToggle();
+}
+
+function saveSettings() {
+  const s = {
+    elo:Number($("elo").value),
+    depth:Number($("depth").value),
+    multipv:Number($("multipv").value),
+    enabled
+  };
+  localStorage.setItem("chessSettings",JSON.stringify(s));
+  $("saveMessage").textContent = "Einstellungen gespeichert!";
+}
+
+function updateLabels() {
+  $("eloValue").textContent = $("elo").value;
+  $("depthValue").textContent = $("depth").value;
+}
+
+function updateToggle() {
+  $("toggle").textContent = enabled ? "ASSISTENT AN" : "ASSISTENT AUS";
+  $("toggle").className = enabled ? "green" : "red";
+}
+
+$("elo").addEventListener("input",updateLabels);
+$("depth").addEventListener("input",updateLabels);
+$("saveSettings").onclick = saveSettings;
+
+$("toggle").onclick = () => {
+  enabled = !enabled;
+  updateToggle();
+  saveSettings();
+  if (!enabled) stopAnalysis();
+  $("engineStatus").textContent =
+    enabled ? "Assistent eingeschaltet" : "Assistent ausgeschaltet";
+};
+
+function setStatus(text,on=false) {
+  $("status").innerHTML =
+    '<span class="dot '+(on?'on':'')+'"></span>'+text;
+  $("engineStatus").textContent = text;
+}
+
+function startEngine() {
+  try {
+    engine = new Worker(
+      "./engine/stockfish-19-lite-single.js"
+    );
+  } catch(e) {
+    setStatus("Engine konnte nicht gestartet werden");
+    return;
+  }
+
+  engine.onmessage = event => {
+    const line = String(event.data).trim();
+    handleEngineMessage(line);
+  };
+
+  engine.onerror = e => {
+    setStatus("Engine-Fehler: Dateien prüfen");
+    console.error(e);
+  };
+
+  engine.postMessage("uci");
+}
+
+function handleEngineMessage(line) {
+  if (line === "uciok") {
+    const elo = Number($("elo").value);
+    engine.postMessage("setoption name UCI_LimitStrength value true");
+    engine.postMessage("setoption name UCI_Elo value "+elo);
+    engine.postMessage("isready");
+  }
+
+  if (line === "readyok") {
+    ready = true;
+    $("analyze").disabled = !enabled;
+    setStatus("Stockfish bereit",true);
+  }
+
+  if (line.startsWith("info ")) {
+    parseInfo(line);
+  }
+
+  if (line.startsWith("bestmove ")) {
+    bestMove = line.split(/\s+/)[1] || "-";
+    searching = false;
+    showResults();
+  }
+}
+
+function parseInfo(line) {
+  const depthMatch = line.match(/\bdepth (\d+)/);
+  const pvMatch = line.match(/\bpv (.+)$/);
+  const multiMatch = line.match(/\bmultipv (\d+)/);
+  const cpMatch = line.match(/\bscore cp (-?\d+)/);
+  const mateMatch = line.match(/\bscore mate (-?\d+)/);
+
+  if (!pvMatch) return;
+
+  const depth = depthMatch ? Number(depthMatch[1]) : 0;
+  const index = multiMatch ? Number(multiMatch[1]) : 1;
+
+  if (depth < currentDepth) return;
+  if (depth > currentDepth) {
+    currentDepth = depth;
+    currentVariants = {};
+  }
+
+  let evaluation = "Keine Bewertung";
+  if (cpMatch) {
+    evaluation = (Number(cpMatch[1])/100).toFixed(2);
+  }
+  if (mateMatch) {
+    evaluation = "Matt in "+mateMatch[1];
+  }
+
+  currentVariants[index] = {
+    depth,
+    evaluation,
+    pv:pvMatch[1]
+  };
+
+  showResults();
+}
+
+function showResults() {
+  const entries = Object.entries(currentVariants)
+    .sort((a,b)=>Number(a[0])-Number(b[0]));
+
+  let html = '<div class="result">';
+  html += '<div class="muted">Bester Zug</div>';
+  html += '<div class="move">'+escapeHTML(bestMove)+'</div>';
+  html += '<div class="muted">Erreichte Tiefe: '+currentDepth+'</div>';
+  html += '</div>';
+
+  for (const [number,v] of entries) {
+    html += '<div class="variant">';
+    html += '<strong>Variante '+number+'</strong>';
+    html += '<div>Bewertung: '+escapeHTML(v.evaluation)+'</div>';
+    html += '<div class="muted">Tiefe: '+v.depth+'</div>';
+    html += '<div>'+escapeHTML(v.pv)+'</div>';
+    html += '</div>';
+  }
+
+  $("results").innerHTML = html;
+}
+
+function escapeHTML(s) {
+  return String(s).replace(/[&<>"']/g,c=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;",
+    '"':"&quot;","'":"&#39;"
+  })[c]);
+}
+
+function validFen(fen) {
+  const parts = fen.trim().split(/\s+/);
+  if (parts.length !== 6) return false;
+  if (!/^[prnbqkPRNBQK1-8/]+$/.test(parts[0])) return false;
+  if (!/^[wb]$/.test(parts[1])) return false;
+  if (!/^(K?Q?k?q?|-)$/ .test(parts[2])) return false;
+  if (!/^(-|[a-h][36])$/.test(parts[3])) return false;
+  if (!/^\d+$/.test(parts[4]) || !/^\d+$/.test(parts[5])) return false;
+  return true;
+}
+
+function startAnalysis() {
+  if (!enabled) {
+    alert("Bitte zuerst den Assistenten einschalten.");
+    return;
+  }
+
+  const fen = $("fen").value.trim();
+  if (!validFen(fen)) {
+    alert("Die FEN ist ungültig. Bitte alle sechs Felder prüfen.");
+    return;
+  }
+
+  if (!ready || !engine) {
+    alert("Die Engine ist noch nicht bereit.");
+    return;
+  }
+
+  currentVariants = {};
+  currentDepth = 0;
+  bestMove = "-";
+  searching = true;
+
+  const elo = Number($("elo").value);
+  const depth = Number($("depth").value);
+  const multipv = Number($("multipv").value);
+
+  engine.postMessage("stop");
+  engine.postMessage("setoption name UCI_LimitStrength value true");
+  engine.postMessage("setoption name UCI_Elo value "+elo);
+  engine.postMessage("setoption name MultiPV value "+multipv);
+  engine.postMessage("position fen "+fen);
+  engine.postMessage("go depth "+depth);
+
+  $("results").innerHTML =
+    '<div class="muted">Stockfish analysiert ...</div>';
+}
+
+function stopAnalysis() {
+  if (engine && searching) {
+    engine.postMessage("stop");
+    searching = false;
+  }
+}
+
+$("analyze").onclick = startAnalysis;
+$("stop").onclick = stopAnalysis;
+
+$("imageInput").onchange = event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  $("preview").src = url;
+  $("preview").classList.remove("hidden");
+};
+
+loadSettings();
+updateToggle();
+startEngine();
+</script>
+</body>
+</html>
